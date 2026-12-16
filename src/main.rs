@@ -5,31 +5,35 @@ use std::path::{Path, PathBuf};
 static IMAGE_MAGIC: u32 = 2051;
 static LABEL_MAGIC: u32 = 2049;
 
+#[allow(dead_code)]
 struct Layer {
     n_in: usize,
     n_out: usize,
     weights: Vec<f64>, // n_out rows, each n_in long
     biases: Vec<f64>,
     output: Vec<f64>,
+    delta: Vec<f64>,
 }
 
 impl Layer {
     fn new(n_in: usize, n_out: usize) -> Self {
+        let s = 1.0 / (n_in as f64).sqrt();
         Layer {
             n_in,
             n_out,
-            weights: get_rand_vec(n_in * n_out, -1.0, 1.0),
-            biases: get_rand_vec(n_out, -1.0, 1.0),
+            weights: get_rand_vec(n_in * n_out, -s, s),
+            biases: vec![0.0; n_out],
             output: vec![0.0; n_out],
+            delta: vec![0.0; n_out],
         }
     }
 
     fn forward(&mut self, x: &[f64]) {
-        for j in 0..self.n_out {
-            let b = self.biases[j];
-            let row = &self.weights[j * self.n_in..(j + 1) * self.n_in];
+        for i in 0..self.n_out {
+            let b = self.biases[i];
+            let row = &self.weights[i * self.n_in..(i + 1) * self.n_in];
             let z: f64 = row.iter().zip(x).map(|(w, x)| w * x).sum::<f64>() + b;
-            self.output[j] = sigmoid(z);
+            self.output[i] = sigmoid(z);
         }
     }
 }
@@ -45,13 +49,55 @@ impl Network {
         Network { layers }
     }
 
-    fn run(&mut self, input: &[f64]) -> Vec<f64> {
+    fn predict(&mut self, input: &[f64]) -> Vec<f64> {
         let mut x = input;
         for layer in &mut self.layers {
             layer.forward(x);
             x = &layer.output;
         }
         x.to_vec()
+    }
+
+    fn train_one(&mut self, input: &[f64], label: u8, lr: f64) -> Vec<f64> {
+        self.predict(input);
+        let target = one_hot_encode_label(label);
+        let n = self.layers.len();
+
+        let out = &mut self.layers[n - 1];
+        for j in 0..out.n_out {
+            let o = out.output[j];
+            out.delta[j] = (o - target[j] as f64) * o * (1.0 - o);
+        }
+
+        for l in (0..n - 1).rev() {
+            for i in 0..self.layers[l].n_out {
+                let mut error = 0.0;
+                let next = &self.layers[l + 1];
+                for j in 0..next.n_out {
+                    error += next.weights[j * next.n_in + i] * next.delta[j];
+                }
+                let h = self.layers[l].output[i];
+                self.layers[l].delta[i] = error * h * (1.0 - h);
+            }
+        }
+
+        for l in 0..n {
+            let layer_input: Vec<f64> = if l != 0 {
+                self.layers[l - 1].output.clone()
+            } else {
+                input.to_vec()
+            };
+
+            let layer = &mut self.layers[l];
+            for i in 0..layer.n_out {
+                for j in 0..layer.n_in {
+                    layer.weights[i * layer.n_in + j] -= lr * layer.delta[i] * layer_input[j];
+                }
+                layer.biases[i] -= lr * layer.delta[i];
+            }
+        }
+
+        return self.layers[n - 1].output.clone();
     }
 }
 
@@ -110,25 +156,14 @@ fn main() {
     let images = Images::new(training_images_path);
     assert_eq!(images.count as usize, labels.len());
 
-    let mut correct_count = 0;
+    let mut output = Vec::new();
     let mut nn = Network::new(&[784, 30, 10]);
-    for k in 0..images.count {
-        let mut input = Vec::new();
-        let image_bytes = images.get(k);
-        for i in 0..images.rows {
-            for j in 0..images.cols {
-                let p = image_bytes[(i * images.cols + j) as usize] as f64;
-                input.push(p / 255.0);
-            }
-        }
-        let result = nn.run(&input);
-        let prediction = max_idx(&result) as u8;
-        if prediction == labels[k as usize] {
-            correct_count += 1;
-        }
+    for _ in 0..100 {
+        let image_bytes = images.get(0);
+        let input: Vec<f64> = image_bytes.iter().map(|&p| p as f64 / 255.0).collect();
+        output = nn.train_one(&input, labels[0], 0.1);
     }
-    println!("{}/{}", correct_count, images.count);
-    println!("{}%", (correct_count as f64 / images.count as f64) * 100.0);
+    println!("{:#?}", output);
 }
 
 fn load_labels(path: PathBuf) -> Vec<u8> {
@@ -136,6 +171,14 @@ fn load_labels(path: PathBuf) -> Vec<u8> {
     let magic = u32::from_be_bytes(bytes[0..4].try_into().unwrap());
     assert_eq!(magic, LABEL_MAGIC);
     return (&bytes[8..]).to_vec();
+}
+
+#[allow(dead_code)]
+fn one_hot_encode_label(value: u8) -> [u8; 10] {
+    assert!(value <= 9);
+    let mut res = [0u8; 10];
+    res[value as usize] = 1;
+    return res;
 }
 
 fn get_rand_vec(size: usize, min: f64, max: f64) -> Vec<f64> {
@@ -147,6 +190,7 @@ fn get_rand_vec(size: usize, min: f64, max: f64) -> Vec<f64> {
     res
 }
 
+#[allow(dead_code)]
 fn max_idx(values: &[f64]) -> usize {
     let mut res: usize = 0;
     let mut max: f64 = values[0];
