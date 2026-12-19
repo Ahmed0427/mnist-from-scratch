@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 static IMAGE_MAGIC: u32 = 2051;
 static LABEL_MAGIC: u32 = 2049;
 
-#[allow(dead_code)]
 struct Layer {
     n_in: usize,
     n_out: usize,
@@ -58,7 +57,7 @@ impl Network {
         x.to_vec()
     }
 
-    fn train_one(&mut self, input: &[f64], label: u8, lr: f64) -> Vec<f64> {
+    fn train_one(&mut self, input: &[f64], label: u8, lr: f64) {
         self.predict(input);
         let target = one_hot_encode_label(label);
         let n = self.layers.len();
@@ -96,8 +95,6 @@ impl Network {
                 layer.biases[i] -= lr * layer.delta[i];
             }
         }
-
-        return self.layers[n - 1].output.clone();
     }
 }
 
@@ -130,6 +127,11 @@ impl Images {
         let r = ((i + 1) * self.cols * self.rows) as usize;
         return (&self.bytes[l..r]).to_vec();
     }
+    fn input(&self, i: u32) -> Vec<f64> {
+        let image_bytes = self.get(i);
+        let input: Vec<f64> = image_bytes.iter().map(|&p| p as f64 / 255.0).collect();
+        input
+    }
     #[allow(dead_code)]
     fn print(&self, i: u32) {
         let r = self.rows;
@@ -146,24 +148,46 @@ impl Images {
 }
 
 fn main() {
+    let epochs = 5;
+    let learning_rate = 0.1;
+
     let base = Path::new("./data");
     let training_images_path: PathBuf = base.join("train-images.idx3-ubyte");
     let training_labels_path: PathBuf = base.join("train-labels.idx1-ubyte");
-    let _test_images_path: PathBuf = base.join("t10k-images.idx3-ubyte");
-    let _test_labels_path: PathBuf = base.join("t10k-labels.idx1-ubyte");
+    let test_images_path: PathBuf = base.join("t10k-images.idx3-ubyte");
+    let test_labels_path: PathBuf = base.join("t10k-labels.idx1-ubyte");
 
     let labels = load_labels(training_labels_path);
     let images = Images::new(training_images_path);
     assert_eq!(images.count as usize, labels.len());
 
-    let mut output = Vec::new();
-    let mut nn = Network::new(&[784, 30, 10]);
-    for _ in 0..100 {
-        let image_bytes = images.get(0);
-        let input: Vec<f64> = image_bytes.iter().map(|&p| p as f64 / 255.0).collect();
-        output = nn.train_one(&input, labels[0], 0.1);
+    let test_labels = load_labels(test_labels_path);
+    let test_images = Images::new(test_images_path);
+    assert_eq!(test_images.count as usize, test_labels.len());
+
+    let mut nn = Network::new(&[784, 56, 10]);
+
+    let mut indices: Vec<usize> = (0..(images.count as usize)).collect();
+    for epoch in 0..epochs {
+        shuffle(&mut indices);
+        for i in 0..images.count {
+            let idx = indices[i as usize];
+            let input: Vec<f64> = images.input(idx as u32);
+            nn.train_one(&input, labels[idx], learning_rate);
+        }
+
+        let mut correct_count = 0;
+        for i in 0..test_images.count {
+            let input: Vec<f64> = test_images.input(i);
+            let out = nn.predict(&input);
+            let ans = argmax(&out).unwrap();
+            if ans == test_labels[i as usize] as usize {
+                correct_count += 1;
+            }
+        }
+        let p = (correct_count as f64 / test_images.count as f64) * 100.0;
+        println!("epoch {}: {:.2}%", epoch, p);
     }
-    println!("{:#?}", output);
 }
 
 fn load_labels(path: PathBuf) -> Vec<u8> {
@@ -173,7 +197,6 @@ fn load_labels(path: PathBuf) -> Vec<u8> {
     return (&bytes[8..]).to_vec();
 }
 
-#[allow(dead_code)]
 fn one_hot_encode_label(value: u8) -> [u8; 10] {
     assert!(value <= 9);
     let mut res = [0u8; 10];
@@ -190,17 +213,18 @@ fn get_rand_vec(size: usize, min: f64, max: f64) -> Vec<f64> {
     res
 }
 
-#[allow(dead_code)]
-fn max_idx(values: &[f64]) -> usize {
-    let mut res: usize = 0;
-    let mut max: f64 = values[0];
-    for i in 0..values.len() {
-        if values[i] > max {
-            max = values[i];
-            res = i;
-        }
+fn argmax(values: &[f64]) -> Option<usize> {
+    values
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(i, _)| i)
+}
+
+fn shuffle<T>(v: &mut [T]) {
+    for i in (1..v.len()).rev() {
+        v.swap(i, rand::random_range(0..=i));
     }
-    return res;
 }
 
 fn sigmoid(z: f64) -> f64 {
